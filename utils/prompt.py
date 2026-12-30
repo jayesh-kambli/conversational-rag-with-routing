@@ -1,7 +1,7 @@
-from openai import OpenAI
+# from openai import OpenAI
 import os
 
-client = OpenAI(api_key=os.getenv('OPEN_AI_API_KEY'))
+# client = OpenAI(api_key=os.getenv('OPEN_AI_API_KEY'))
 
 def rag_prompt(context, question):
 

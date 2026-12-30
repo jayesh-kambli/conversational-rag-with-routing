@@ -1,10 +1,13 @@
+import sys
+import pysqlite3
+# Must run before chromadb is imported: Streamlit Cloud's built-in SQLite can be too old
+sys.modules['sqlite3'] = pysqlite3
+
 import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
 from utils.prompt import rag_prompt, rewrite_query, classify_query
 from sentence_transformers import SentenceTransformer
-import sys
-import pysqlite3
 import os
 import chromadb
 from utils.cache import (
@@ -18,12 +21,18 @@ from utils.bm25_search import search_bm25
 import re
 
 load_dotenv()
-sys.modules['sqlite3'] = pysqlite3
 
-st.header('Khatarnak Bot')
+st.header('Third Umpire')
+st.caption('Let me check the footage before you argue. (RAG)')
+st.markdown(
+    "Ask me anything about the "
+    "[Indian Premier League](https://en.wikipedia.org/w/index.php?title=Indian_Premier_League&oldid=1393118851) "
+    "article on Wikipedia "
+    "([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/))."
+)
 client = OpenAI(api_key=os.getenv('OPEN_AI_API_KEY'))
 model = SentenceTransformer('all-MiniLM-L6-v2')
-dbclient = chromadb.PersistentClient(path='/chroma_db')
+dbclient = chromadb.PersistentClient(path='./chroma_db')
 collection = dbclient.get_or_create_collection(name='ipl_information')
 
 prompt = st.chat_input('Question')
@@ -45,7 +54,7 @@ for message in st.session_state.messages:
         st.write(message["content"])
 
 
-pdf_path = r'C:\Users\Admin\Documents\GenAI\practice\Indian_Premier_League.pdf'
+pdf_path = 'Indian_Premier_League.pdf'
 
 # Identify the PDF version
 file_hash = get_file_hash(pdf_path)
@@ -102,6 +111,7 @@ if prompt:
 
     answer = ""
     documents = []
+    combined_docs = []
 
     if route == "HISTORY":
         response = client.chat.completions.create(
@@ -176,8 +186,8 @@ if prompt:
         # BM25 Context
         bm25_results = search_bm25(
             bm25,
-            chunks,
-            final_question,
+            query=final_question,
+            documents=chunks,
             top_k=3
         )
 
