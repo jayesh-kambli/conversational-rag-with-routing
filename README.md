@@ -1,32 +1,33 @@
-# Conversational RAG with Query Routing
+# Third Umpire: conversational RAG with query routing
 
-A small learning project: a chatbot that answers questions about the Indian Premier League (IPL) from a PDF.
+A chatbot that answers questions about the Indian Premier League (IPL) from a PDF, and shows the passages behind each answer.
 
-I built it in rounds. Each round fixed a problem I found in the one before it.
+In cricket, the third umpire checks the replay before giving a decision. This bot checks the document before giving an answer.
 
-## Round 1: Simple RAG
+## What it does
 
-RAG is like an open-book exam. The LLM finds the right page first, then answers.
+- **Decides where to look.** Each question is sent to the article, the chat so far, both, or neither.
+- **Understands follow-ups.** "And what does the runner-up get?" is rewritten as a full question before searching.
+- **Searches in two ways.** It looks for passages by meaning and by exact words, then merges the results.
+- **Shows its evidence.** Under each answer from the article, you can open the passages, with page numbers and how each one was found.
 
-1. Split the PDF text into chunks.
-2. Convert each chunk into a vector (embedding) and store it in ChromaDB.
-3. Convert the user's question into a vector.
-4. Use similarity search to find the closest chunks.
-5. Send those chunks and the question to the LLM to get the answer.
+## How a question is answered
 
-**Problem:** people ask incomplete questions. After talking about a player, they ask "How many runs did he score?" The search doesn't know who "he" is.
-
-## Round 2: Conversational RAG
-
-Before searching, the LLM reads the recent chat and rewrites the question so that it makes sense on its own.
-
-> "How many runs did he score in IPL 2024?" becomes "How many runs did Virat Kohli score in IPL 2024?"
-
-**Problem:** now every message goes through a search, even "hi".
-
-## Round 3: Intelligent routing
-
-The LLM first looks at the message and picks one of four routes.
+```mermaid
+flowchart TD
+    Q[User question] --> R{Router}
+    R -->|DIRECT| L[LLM]
+    R -->|HISTORY| H[Recent chat] --> L
+    R -->|BOTH| W[Rewrite question] --> S[Search]
+    R -->|RAG| S
+    S --> V[By meaning: ChromaDB]
+    S --> B[By exact words: BM25]
+    V --> F[Merge rankings with RRF]
+    B --> F
+    F --> D[Remove near-duplicates]
+    D --> L
+    L --> A[Answer and evidence]
+```
 
 | Route | When it is used | What happens |
 | --- | --- | --- |
@@ -37,42 +38,84 @@ The LLM first looks at the message and picks one of four routes.
 
 If the router returns anything else, the app falls back to `RAG`.
 
-```mermaid
-flowchart TD
-    Q[User question] --> R{Router}
-    R -->|DIRECT| L[LLM]
-    R -->|HISTORY| H[Recent chat] --> L
-    R -->|BOTH| W[Rewrite question] --> S[Search the document]
-    R -->|RAG| S
-    S --> C[Relevant chunks] --> L
-    L --> A[Answer]
-```
+## How I built it
 
-## Round 4: Hybrid search and caching
+I built it in rounds, each one improving on the last.
 
-- **Hybrid search:** vector search matches by meaning, while BM25 matches exact words such as names and years. The app is designed to take up to 3 chunks from each, remove duplicates, and send the rest to the LLM.
-- **Caching:** Streamlit reruns the whole script on every message. The chunks, embeddings and BM25 index are cached so they aren't rebuilt each time.
-- **PDF hash:** a SHA-256 hash identifies the PDF, so the same file is not added to ChromaDB twice.
+### Round 1: Simple RAG
+
+RAG is like an open-book exam. The LLM finds the right page first, then answers.
+
+**Problem:** people ask incomplete questions. After talking about a player, they ask "How many runs did he score?" The search doesn't know who "he" is.
+
+### Round 2: Conversational RAG
+
+Before searching, the LLM reads the recent chat and rewrites the question so that it makes sense on its own.
+
+> "How many runs did he score in IPL 2024?" becomes "How many runs did Virat Kohli score in IPL 2024?"
+
+**Problem:** now every message goes through a search, even "hi".
+
+### Round 3: Query routing
+
+The LLM first looks at the message and picks one of the four routes above.
+
+### Round 4: Hybrid search
+
+Vector search matches by meaning. BM25 matches exact words, such as names and years. Using both covers the gaps in each.
+
+### Round 5: Better ranking
+
+- **Merging:** the two searches score results on different scales, so the scores can't be compared directly. Reciprocal Rank Fusion (RRF) uses each passage's position in the two lists instead.
+- **Removing repeats:** passages that are at least 90% similar are dropped, so the LLM doesn't read the same text twice.
+- **Ready-made index:** the passages and their embeddings are created ahead of time, so the app doesn't process the PDF when it starts.
+
+### Round 6: A UI that explains itself
+
+The app shows each step while it works, then lets you open the evidence. The UI uses only Streamlit, with no custom HTML or CSS.
+
+The version before this redesign is on the [`before-ui-redesign`](https://github.com/jayesh-kambli/conversational-rag-with-routing/tree/before-ui-redesign) branch.
+
+## Search settings
+
+| Setting | Value |
+| --- | --- |
+| Passages in the index | 170 |
+| Results from each search | Up to 10 |
+| Maximum cosine distance for vector results | 0.5 |
+| RRF constant (`k`) | 60 |
+| Near-duplicate threshold | 90% similar |
+| Passages sent to the LLM | Up to 10 |
+| Chat messages the bot remembers | Last 6 |
 
 ## Tech used
 
 | Part | Tool |
 | --- | --- |
 | UI | Streamlit |
-| LLM | OpenAI API |
-| Embeddings | Sentence Transformers (`all-MiniLM-L6-v2`) |
+| LLM | OpenAI `gpt-6-luna` |
+| Embeddings | OpenAI `text-embedding-3-small` |
 | Vector database | ChromaDB |
 | Keyword search | rank-bm25 |
-| PDF reading | pypdf |
+| Duplicate removal | RapidFuzz |
+| PDF reading | Docling (only needed to process the PDF again) |
 
 ## Project structure
 
 ```text
-app.py                  Chat UI and the four routes
-utils/prompt.py         Answer prompt, question rewriter and router
-utils/bm25_search.py    Keyword search
-utils/cache.py          Chunking, embeddings, caching and indexing
-utils/extract_pdf.py    Reads text from the PDF
+app.py                         Routes, search and chat flow
+utils/ui.py                    Everything shown on screen
+utils/prompt.py                Answer prompt, question rewriter and router
+utils/bm25_search.py           Keyword search
+utils/rrf.py                   Merges the two rankings
+utils/deduplication.py         Removes near-duplicate passages
+utils/cache.py                 Loads the passages and keyword index once
+utils/extract_pdf.py           Reads the PDF with Docling
+ingestion/ingest_vectors.py    Embeds chunks.json and stores it in ChromaDB
+ingestion/                     Also holds section selection and chunking experiments
+chunks.json                    The passages, with headings and page numbers
+chroma_db/                     The ready-made vector index
+.streamlit/config.toml         Colours and fonts
 ```
 
 ## Run it
@@ -80,7 +123,7 @@ utils/extract_pdf.py    Reads text from the PDF
 1. Install the packages:
 
    ```bash
-   pip install streamlit python-dotenv openai sentence-transformers chromadb rank-bm25 pypdf pysqlite3
+   pip install -r requirements.txt
    ```
 
 2. Create a `.env` file with your own key:
@@ -89,20 +132,26 @@ utils/extract_pdf.py    Reads text from the PDF
    OPEN_AI_API_KEY=your_key_here
    ```
 
-3. In `app.py`, change `pdf_path` to where the PDF is on your computer.
-
-4. Start the app:
+3. Start the app:
 
    ```bash
    streamlit run app.py
    ```
 
-## Known issues
+The index is included, so there is nothing to build first. If you change `chunks.json`, update the index with:
 
-This is a work in progress.
+```bash
+python ingestion/ingest_vectors.py
+```
 
-- `RAG` and `BOTH` stop with an error, because `app.py` passes the question and the chunks to `search_bm25` in the wrong order.
-- `DIRECT` and `HISTORY` show the answer and then an error, because `combined_docs` is only created on the document routes.
+On Streamlit Cloud, add `OPEN_AI_API_KEY` under Secrets instead of using a `.env` file.
+
+## Known limitations
+
+- It only knows what is in this copy of the article, so it has no live scores or later changes.
+- The index still includes the article's reference list, so some evidence passages are citations.
+- The script that created the current `chunks.json` is not in the repo yet.
+- There is no automated evaluation of answer quality yet.
 
 ## What I learned
 
