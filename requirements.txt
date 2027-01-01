@@ -6,3 +6,4 @@ chromadb
 rank-bm25
 pypdf
 pysqlite3
+rapidfuzz
