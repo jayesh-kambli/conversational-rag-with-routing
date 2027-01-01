@@ -1,7 +1,7 @@
 streamlit
 python-dotenv
 openai
-sentence-transformers
+tiktoken
 chromadb
 rank-bm25
 pypdf

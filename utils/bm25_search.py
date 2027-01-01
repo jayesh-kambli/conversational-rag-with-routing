@@ -9,6 +9,7 @@ def tokenize(text):
 
 
 def search_bm25(bm25, query, documents, top_k=3):
+
     # Tokenize user query
     tokenized_query = tokenize(query)
 

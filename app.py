@@ -7,18 +7,16 @@ import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
 from utils.prompt import rag_prompt, rewrite_query, classify_query
-from sentence_transformers import SentenceTransformer
+# from sentence_transformers import SentenceTransformer
 import os
 import chromadb
 from utils.cache import (
-    get_file_hash,
     load_chunks,
-    load_embeddings,
-    load_bm25,
-    ingest_pdf
+    load_bm25
 )
 from utils.bm25_search import search_bm25
-import re
+from utils.rrf import reciprocal_rank_fusion
+from utils.deduplication import remove_duplicate_content
 
 load_dotenv()
 
@@ -31,9 +29,8 @@ st.markdown(
     "([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/))."
 )
 client = OpenAI(api_key=os.getenv('OPEN_AI_API_KEY'))
-model = SentenceTransformer('all-MiniLM-L6-v2')
 dbclient = chromadb.PersistentClient(path='./chroma_db')
-collection = dbclient.get_or_create_collection(name='ipl_information')
+collection = dbclient.get_collection(name='ipl_information')
 
 prompt = st.chat_input('Question')
 
@@ -53,31 +50,14 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.write(message["content"])
 
+chunks = load_chunks()
 
-pdf_path = 'Indian_Premier_League.pdf'
+bm25_documents = [
+    chunk["text"]
+    for chunk in chunks
+]
 
-# Identify the PDF version
-file_hash = get_file_hash(pdf_path)
-
-# Load cached chunks and embeddings
-chunks = load_chunks(pdf_path, file_hash)
-
-
-embedded_chunks = load_embeddings(model, chunks)
-
-# Build BM25 index (cached)
-bm25 = load_bm25(chunks)
-
-# Ingest only if this PDF version is not already indexed
-inserted = ingest_pdf(
-    collection,
-    embedded_chunks,
-    file_hash
-)
-
-if inserted:
-    st.success("PDF indexed successfully.")
-
+bm25 = load_bm25(bm25_documents)
 
 
 if prompt:
@@ -111,7 +91,7 @@ if prompt:
 
     answer = ""
     documents = []
-    combined_docs = []
+    combined_final_docs = []
 
     if route == "HISTORY":
         response = client.chat.completions.create(
@@ -163,22 +143,30 @@ if prompt:
 
 
         # Generate embedding
-        query_vector = model.encode(final_question).tolist()
+        embedding_response = client.embeddings.create(
+            model="text-embedding-3-small",
+            input=final_question
+        )
+
+        query_vector = embedding_response.data[0].embedding
 
         # Search ChromaDB
         result = collection.query(
             query_embeddings=[query_vector],
-            n_results=3
+            n_results=10,
+            include=["documents", "distances"]
         )
 
         documents = result["documents"][0] or []
-        distances = result["distances"][0]
-        
+        distances = result["distances"][0] or []
+        ids = result["ids"][0] or []
 
         threshold = 0.5
+
+        # Preserve chunk IDs while filtering
         filtered_docs = [
-            doc
-            for doc, distance in zip(documents, distances)
+            (str(doc_id), doc)
+            for doc_id, doc, distance in zip(ids, documents, distances)
             if distance <= threshold
         ] or []
         # filtered_docs Ready
@@ -187,43 +175,62 @@ if prompt:
         bm25_results = search_bm25(
             bm25,
             query=final_question,
-            documents=chunks,
-            top_k=3
+            documents=bm25_documents,
+            top_k=10
         )
 
-        bm25_docs = [
-            doc for doc, score in bm25_results
+        # Map document text to chunk IDs
+        text_to_id = {
+            chunk["text"]: str(chunk["id"])
+            for chunk in chunks
+        }
+
+        bm25_results = [
+            (text_to_id[doc], doc, score)
+            for doc, score in bm25_results
+            if doc in text_to_id
         ]
 
-        # bm25_docs Ready 
-        combined_docs = list(dict.fromkeys(filtered_docs + bm25_docs)) # converted to dict to avoid same chunks (saves input credits)
-        data = "\n\n".join(combined_docs) # send filtered_docs & bm25_docs as similar context to LLM
-
-        # Generate final answer
-        final_prompt = rag_prompt(data, final_question)
-
-        response = client.chat.completions.create(
-            model="gpt-6-luna",
-            messages=[
-                {
-                    "role": "user",
-                    "content": final_prompt
-                }
-            ]
+        # combined_docs = list(dict.fromkeys(filtered_docs + bm25_docs)) # converted to dict to avoid same chunks (saves input credits)
+        combined_docs = reciprocal_rank_fusion(
+            filtered_docs,
+            bm25_results,
+            top_k=15
         )
 
-        answer = response.choices[0].message.content
+        combined_final_docs = remove_duplicate_content(
+            combined_docs,
+            threshold=90
+        )[:10]
+
+        if not combined_final_docs:
+            answer = "I couldn't find relevant information in the IPL document to answer this question."
+        else :
+            data = "\n\n".join(combined_final_docs) # send filtered_docs & bm25_docs as similar context to LLM
+
+            # Generate final answer
+            final_prompt = rag_prompt(data, final_question)
+            response = client.chat.completions.create(
+                model="gpt-6-luna",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": final_prompt
+                    }
+                ]
+            )
+            answer = response.choices[0].message.content
 
 
      # 4. Display answer and sources
     with st.chat_message("assistant"):
-        st.write(answer)
+        st.markdown(answer)
 
-        if combined_docs:
+        if combined_final_docs:
             with st.expander("View Sources", expanded=False):
-                for i, doc in enumerate(combined_docs):
+                for i, doc in enumerate(combined_final_docs):
                     with st.expander(f"Source {i+1}", expanded=False):
-                        st.write(doc)
+                        st.markdown(doc)
 
     # 5. Save assistant response
     st.session_state.messages.append({
